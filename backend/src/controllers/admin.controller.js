@@ -8,11 +8,17 @@ function makeSchoolCode() {
 }
 
 async function getSummary(req, res) {
-  const [counts, settlements, orders] = await Promise.all([
+  const [counts, schools, settlements, orders] = await Promise.all([
     pool.query(
       `SELECT (SELECT COUNT(*)::integer FROM schools) AS schools,
               (SELECT COUNT(*)::integer FROM publishers) AS publishers,
               (SELECT COUNT(*)::integer FROM orders) AS orders`,
+    ),
+    pool.query(
+      `SELECT school_id, school_name, school_code, qr_code_url,
+              commission_percent, platform_fee_percent, status, created_at
+         FROM schools
+        ORDER BY created_at DESC`,
     ),
     pool.query(
       `SELECT COALESCE(SUM(ps.total_platform_revenue), 0)::numeric AS platform_revenue,
@@ -32,6 +38,8 @@ async function getSummary(req, res) {
     ),
   ]);
   return res.json({
+    counts: counts.rows[0],
+    schools: schools.rows,
     totals: { ...counts.rows[0], ...settlements.rows[0] },
     recentOrders: orders.rows,
   });
@@ -50,7 +58,9 @@ async function createSchool(req, res) {
   }
 
   const code = makeSchoolCode();
-  const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const frontendUrl = (
+    process.env.FRONTEND_URL || req.get('origin') || 'https://techie-school.vercel.app'
+  ).replace(/\/$/, '');
   const qrCodeUrl = await QRCode.toDataURL(`${frontendUrl}/school/${code}`);
   const result = await pool.query(
     `INSERT INTO schools (

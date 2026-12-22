@@ -103,6 +103,7 @@ export default function Dashboard({ role }) {
   const title = isVendor ? "Vendor dashboard" : isSchool ? "School overview" : "Platform overview";
   const summary = data && (data.summary || data.analytics || data);
   const orders = isSchool ? (data?.classes || []) : Array.isArray(data) ? data : data?.orders || data?.recentOrders || [];
+  const registeredSchools = Array.isArray(data?.schools) ? data.schools : [];
   const schoolClasses = Array.isArray(data?.classes) ? data.classes : [];
   const settlementSummary = summary?.settlements;
   const settlementMetric = Array.isArray(settlementSummary)
@@ -118,7 +119,7 @@ export default function Dashboard({ role }) {
     ? [["Open orders", openVendorOrders, "Orders waiting to be fulfilled"], ["Ready for pickup", readyVendorOrders, "Marked ready by your team"], ["Completed", completedVendorOrders, "Orders delivered"]]
     : isSchool
       ? [["Orders this term", summary?.totals?.total_orders, "Across your school"], ["Gross sales", summary?.totals?.gross_sales != null ? `₹${Number(summary.totals.gross_sales).toLocaleString("en-IN")}` : undefined, "Total sales returned by analytics"], ["Settlements", settlementMetric, "Settlement summary from analytics"]]
-      : [["Schools", summary?.schools ?? summary?.schoolCount, "Registered on the platform"], ["Publishers", summary?.publishers ?? summary?.publisherCount, "Connected partners"], ["Orders", summary?.orders ?? summary?.totalOrders, "Platform-wide total"]];
+      : [["Schools", summary?.counts?.schools, "Registered on the platform"], ["Publishers", summary?.counts?.publishers, "Connected partners"], ["Orders", summary?.counts?.orders, "Platform-wide total"]];
 
   async function markReady(id) {
     setBusy(String(id)); setMessage(""); setError("");
@@ -242,6 +243,21 @@ export default function Dashboard({ role }) {
           {!loading && !error && <>
             <div className="stat-grid">{metrics.map(([label, value, note]) => <Metric key={label} label={label} value={value} note={note} />)}</div>
             <div className="dashboard-content">
+              {role === "admin" && <section id="schools" className="card">
+                <h2 className="panel-title">Registered Schools</h2>
+                {registeredSchools.length ? <div className="table-wrap"><table><thead><tr>
+                  <th>School ID</th><th>School Name</th><th>School Code</th><th>Status</th><th>Commission % / Platform Fee %</th><th>Storefront</th><th>QR code</th>
+                </tr></thead><tbody>
+                  {registeredSchools.map((school) => <tr key={school.school_id}>
+                    <td>{school.school_id}</td><td>{school.school_name}</td><td>{school.school_code}</td><td>{school.status}</td>
+                    <td>{school.commission_percent}% / {school.platform_fee_percent}%</td>
+                    <td><Link className="inline-link" href={`/school/${encodeURIComponent(school.school_code)}`}>Open storefront <ArrowUpRight size={13} /></Link></td>
+                    <td>{school.qr_code_url
+                      ? <a className="button button-outline button-small" href={school.qr_code_url} target="_blank" rel="noopener noreferrer" aria-label={`View QR code for ${school.school_name}`}>QR code</a>
+                      : "—"}</td>
+                  </tr>)}
+                </tbody></table></div> : <div className="empty-state">No schools are registered yet.</div>}
+              </section>}
               <section className="card" id={isSchool ? "analytics" : "orders"}>
                 <h2 className="panel-title">{isVendor ? "Recent orders" : isSchool ? "Class purchase progress" : "Platform summary"}</h2>
                 {isSchool ? schoolClasses.length ? <div className="table-wrap"><table><thead><tr><th>Class</th><th>Year</th><th>Enrollment</th><th>Purchased</th><th>Pending</th><th>Progress</th></tr></thead><tbody>
