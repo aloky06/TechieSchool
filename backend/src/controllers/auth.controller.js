@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
 const otpService = require('../services/otp.service');
+const passwordService = require('../services/password.service');
 
 function normalizePhone(value) {
   return typeof value === 'string' ? value.replace(/[\s()-]/g, '') : '';
@@ -114,4 +115,44 @@ async function verifyOtp(req, res) {
   }
 }
 
-module.exports = { requestOtp, verifyOtp };
+async function loginWithPassword(req, res) {
+  const loginId = typeof req.body.loginId === 'string' ? req.body.loginId.trim() : '';
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  if (!loginId || loginId.length > 50 || !password || password.length > 128) {
+    return res.status(400).json({ error: 'A valid login ID and password are required.' });
+  }
+
+  const result = await pool.query(
+    `SELECT user_id, phone, role, linked_entity_id, password_hash
+       FROM users
+      WHERE LOWER(login_id) = LOWER($1)
+      LIMIT 1`,
+    [loginId],
+  );
+  const user = result.rows[0];
+  const passwordMatches = await passwordService.verifyPassword(
+    password,
+    user?.password_hash || passwordService.DUMMY_HASH,
+  );
+  if (!user || !passwordMatches) {
+    return res.status(401).json({ error: 'Login ID or password is incorrect.' });
+  }
+
+  const token = jwt.sign({
+    userId: user.user_id,
+    phone: user.phone,
+    role: user.role,
+    linkedEntityId: user.linked_entity_id,
+  }, process.env.JWT_SECRET, { expiresIn: '7d' });
+  return res.json({
+    token,
+    user: {
+      user_id: user.user_id,
+      phone: user.phone,
+      role: user.role,
+      linked_entity_id: user.linked_entity_id,
+    },
+  });
+}
+
+module.exports = { loginWithPassword, requestOtp, verifyOtp };

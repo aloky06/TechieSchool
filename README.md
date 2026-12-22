@@ -13,3 +13,6 @@
   do not commit `.env` files.
 - The example OTP provider is for development only. Configure a real OTP
   provider and payment credentials before enabling those production flows.
+- Login ID and password credentials can be set or reset by a super admin from
+  the dashboard's **User credentials** section. Run `backend/schema.sql` to add
+  the credential columns and unique login ID index before using password login.

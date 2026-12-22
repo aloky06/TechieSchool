@@ -15,7 +15,7 @@ const paths = {
 const menus = {
   vendor: [["Overview", "/vendor/dashboard", Store], ["Orders", "/vendor/dashboard#orders", ClipboardList], ["Catalog", "/vendor/dashboard#catalog", Building2], ["Settlements", "/vendor/dashboard#settlements", BarChart3]],
   "school-admin": [["Overview", "/school-admin/dashboard", BarChart3], ["Analytics", "/school-admin/dashboard#analytics", ClipboardList], ["Settlements", "/school-admin/dashboard#settlements", ClipboardList]],
-  admin: [["Overview", "/admin/dashboard", BarChart3], ["Schools & publishers", "/admin/dashboard#manage", Building2], ["Classes", "/admin/dashboard#classes", ClipboardList]],
+  admin: [["Overview", "/admin/dashboard", BarChart3], ["Schools & publishers", "/admin/dashboard#manage", Building2], ["Classes", "/admin/dashboard#classes", ClipboardList], ["User credentials", "/admin/dashboard#users", Users]],
 };
 
 function numberValue(value, fallback = "—") {
@@ -35,7 +35,7 @@ function DisplayValue({ value }) {
 function rowsFrom(value) {
   if (Array.isArray(value)) return value;
   if (!value || typeof value !== "object") return [];
-  for (const key of ["items", "bookSets", "settlements", "records", "transactions", "data"]) {
+  for (const key of ["items", "bookSets", "settlements", "records", "transactions", "users", "data"]) {
     if (Array.isArray(value[key])) return value[key];
   }
   return [];
@@ -63,6 +63,8 @@ export default function Dashboard({ role }) {
   const [catalog, setCatalog] = useState([]);
   const [settlements, setSettlements] = useState([]);
   const [catalogDrafts, setCatalogDrafts] = useState({});
+  const [accountUsers, setAccountUsers] = useState([]);
+  const [credentialDrafts, setCredentialDrafts] = useState({});
   const [catalogForm, setCatalogForm] = useState({ schoolId: "", className: "", setTitle: "", price: "", availableStock: "", academicYear: "" });
   const isVendor = role === "vendor";
   const isSchool = role === "school-admin";
@@ -75,6 +77,7 @@ export default function Dashboard({ role }) {
       const endpoints = [api(paths[role])];
       if (isVendor) endpoints.push(api("/vendor/book-sets"), api("/vendor/settlements"));
       if (isSchool) endpoints.push(api("/school-admin/settlements"));
+      if (role === "admin") endpoints.push(api("/admin/users"));
       const results = await Promise.allSettled(endpoints);
       if (results[0].status === "rejected") throw results[0].reason;
       setData(results[0].value);
@@ -85,6 +88,9 @@ export default function Dashboard({ role }) {
         if (failures.length) setExtraError(failures.map((result) => friendlyError(result.reason)).join(" "));
       } else if (isSchool) {
         if (results[1].status === "fulfilled") setSettlements(rowsFrom(results[1].value));
+        else setExtraError(friendlyError(results[1].reason));
+      } else if (role === "admin") {
+        if (results[1].status === "fulfilled") setAccountUsers(rowsFrom(results[1].value));
         else setExtraError(friendlyError(results[1].reason));
       }
     }
@@ -150,6 +156,21 @@ export default function Dashboard({ role }) {
       });
       setClassForm({ schoolId: "", className: "", academicYear: "", enrolledStudents: "" });
       setMessage("Class enrollment configuration submitted.");
+      await load();
+    } catch (e) { setError(friendlyError(e)); }
+    finally { setBusy(""); }
+  }
+
+  async function provisionCredentials(userId, event) {
+    event.preventDefault(); setMessage(""); setError(""); setBusy(`credentials-${userId}`);
+    const draft = credentialDrafts[userId] || {};
+    try {
+      await api(`/admin/users/${encodeURIComponent(userId)}/credentials`, {
+        method: "PUT",
+        body: { loginId: draft.loginId || "", password: draft.password || "" },
+      });
+      setCredentialDrafts((current) => ({ ...current, [userId]: { ...current[userId], password: "" } }));
+      setMessage("Login credentials saved for this user.");
       await load();
     } catch (e) { setError(friendlyError(e)); }
     finally { setBusy(""); }
@@ -306,6 +327,22 @@ export default function Dashboard({ role }) {
                   <label className="form-label" htmlFor="enrolled-students" style={{ marginTop: 14 }}>Enrolled students</label><input id="enrolled-students" className="field" type="number" min="0" step="1" required value={classForm.enrolledStudents} onChange={(e) => setClassForm({ ...classForm, enrolledStudents: e.target.value })} />
                   <button className="button button-primary" style={{ marginTop: 17, width: "100%" }} disabled={busy === "class"}>{busy === "class" ? "Submitting…" : "Save class configuration"}</button>
                 </form>
+              </section>}
+              {role === "admin" && <section id="users" className="card">
+                <h2 className="panel-title"><Users size={17} style={{ verticalAlign: "middle", marginRight: 7 }} /> User login credentials</h2>
+                <p className="page-subtitle" style={{ margin: "-9px 0 15px" }}>Set or reset login IDs and passwords for existing accounts. Passwords are never shown after saving.</p>
+                {accountUsers.length ? <div className="table-wrap"><table><thead><tr><th>User</th><th>Phone</th><th>Role</th><th>Login ID</th><th>New password</th><th>Action</th></tr></thead><tbody>
+                  {accountUsers.map((user) => {
+                    const id = String(user.user_id);
+                    const draft = credentialDrafts[id] || { loginId: user.login_id || "", password: "" };
+                    return <tr key={id}>
+                      <td>{id}</td><td>{user.phone}</td><td>{String(user.role || "").replace(/_/g, " ")}</td>
+                      <td><form id={`credentials-${id}`} onSubmit={(event) => provisionCredentials(id, event)}><input className="field" aria-label={`Login ID for user ${id}`} autoComplete="off" minLength={3} maxLength={50} required value={draft.loginId} onChange={(event) => setCredentialDrafts((current) => ({ ...current, [id]: { ...draft, loginId: event.target.value } }))} /></form></td>
+                      <td><input form={`credentials-${id}`} className="field" aria-label={`New password for user ${id}`} type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={draft.password} onChange={(event) => setCredentialDrafts((current) => ({ ...current, [id]: { ...draft, password: event.target.value } }))} /></td>
+                      <td><button form={`credentials-${id}`} className="button button-soft button-small" disabled={busy === `credentials-${id}`}>{busy === `credentials-${id}` ? "Saving…" : "Save"}</button></td>
+                    </tr>;
+                  })}
+                </tbody></table></div> : <div className="empty-state">No user accounts are available to configure.</div>}
               </section>}
             </div>
           </>}

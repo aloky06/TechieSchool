@@ -30,11 +30,16 @@ CREATE TABLE IF NOT EXISTS publishers (
 CREATE TABLE IF NOT EXISTS users (
     user_id BIGSERIAL PRIMARY KEY,
     phone TEXT NOT NULL UNIQUE,
+    login_id TEXT,
+    password_hash TEXT,
     role TEXT NOT NULL
         CHECK (role IN ('PARENT', 'VENDOR', 'SCHOOL_ADMIN', 'SUPER_ADMIN')),
     linked_entity_id BIGINT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS login_id TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
 
 CREATE TABLE IF NOT EXISTS otp_verifications (
     id BIGSERIAL PRIMARY KEY,
@@ -122,6 +127,9 @@ CREATE TABLE IF NOT EXISTS payment_settlement_transfers (
 
 CREATE INDEX IF NOT EXISTS idx_otp_verifications_phone_created
     ON otp_verifications (phone, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_id_lower
+    ON users (LOWER(login_id))
+    WHERE login_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_book_sets_school_class
     ON book_sets (school_id, class_name, academic_year);
 CREATE INDEX IF NOT EXISTS idx_school_classes_school

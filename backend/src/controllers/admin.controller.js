@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const pool = require('../config/db');
+const passwordService = require('../services/password.service');
 
 function makeSchoolCode() {
   return `TS${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
@@ -117,4 +118,54 @@ async function configureClass(req, res) {
   return res.status(201).json({ schoolClass: result.rows[0] });
 }
 
-module.exports = { configureClass, createPublisher, createSchool, getSummary };
+async function listUsers(req, res) {
+  const result = await pool.query(
+    `SELECT user_id, phone, role, linked_entity_id, login_id,
+            (password_hash IS NOT NULL) AS has_password
+       FROM users
+      ORDER BY role, user_id`,
+  );
+  return res.json({ users: result.rows });
+}
+
+async function setUserCredentials(req, res) {
+  const userId = Number(req.params.id);
+  const loginId = typeof req.body.loginId === 'string' ? req.body.loginId.trim() : '';
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  if (!Number.isSafeInteger(userId) || userId < 1
+      || !/^[A-Za-z0-9._-]{3,50}$/.test(loginId)
+      || password.length < 12 || password.length > 128) {
+    return res.status(400).json({
+      error: 'Use a valid user ID, a 3-50 character login ID, and a password of 12-128 characters.',
+    });
+  }
+
+  const passwordHash = await passwordService.hashPassword(password);
+  try {
+    const result = await pool.query(
+      `UPDATE users
+          SET login_id = $1, password_hash = $2
+        WHERE user_id = $3
+        RETURNING user_id, phone, role, linked_entity_id, login_id`,
+      [loginId, passwordHash, userId],
+    );
+    if (!result.rows.length) {
+      return res.status(404).json({ error: 'User account was not found.' });
+    }
+    return res.json({ user: result.rows[0] });
+  } catch (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'That login ID is already assigned to another user.' });
+    }
+    throw error;
+  }
+}
+
+module.exports = {
+  configureClass,
+  createPublisher,
+  createSchool,
+  getSummary,
+  listUsers,
+  setUserCredentials,
+};
