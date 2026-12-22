@@ -1,0 +1,316 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { ArrowUpRight, BarChart3, Building2, ClipboardList, LogOut, RefreshCw, Store, Users } from "lucide-react";
+import { api, friendlyError } from "@/lib/api";
+import Notice from "./Notice";
+
+const paths = {
+  vendor: "/vendor/orders",
+  "school-admin": "/school-admin/analytics",
+  admin: "/admin/summary",
+};
+
+const menus = {
+  vendor: [["Overview", "/vendor/dashboard", Store], ["Orders", "/vendor/dashboard#orders", ClipboardList], ["Catalog", "/vendor/dashboard#catalog", Building2], ["Settlements", "/vendor/dashboard#settlements", BarChart3]],
+  "school-admin": [["Overview", "/school-admin/dashboard", BarChart3], ["Analytics", "/school-admin/dashboard#analytics", ClipboardList], ["Settlements", "/school-admin/dashboard#settlements", ClipboardList]],
+  admin: [["Overview", "/admin/dashboard", BarChart3], ["Schools & publishers", "/admin/dashboard#manage", Building2], ["Classes", "/admin/dashboard#classes", ClipboardList]],
+};
+
+function numberValue(value, fallback = "—") {
+  return value === undefined || value === null ? fallback : typeof value === "number" ? value.toLocaleString() : value;
+}
+
+function Metric({ label, value, note }) {
+  return <div className="stat-card"><div className="stat-label">{label}</div><div className="stat-value">{numberValue(value)}</div><div className="stat-foot">{note}</div></div>;
+}
+
+function DisplayValue({ value }) {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "object") return value.name || value.title || value.order_number || value.orderNo || value.set_title || value.class_name || JSON.stringify(value);
+  return String(value);
+}
+
+function rowsFrom(value) {
+  if (Array.isArray(value)) return value;
+  if (!value || typeof value !== "object") return [];
+  for (const key of ["items", "bookSets", "settlements", "records", "transactions", "data"]) {
+    if (Array.isArray(value[key])) return value[key];
+  }
+  return [];
+}
+
+function DataTable({ rows, emptyText }) {
+  if (!rows.length) return <div className="empty-state">{emptyText}</div>;
+  const keys = Object.keys(rows[0]).slice(0, 5);
+  return <div className="table-wrap"><table><thead><tr>{keys.map((key) => <th key={key}>{key.replace(/([A-Z])/g, " $1").replace(/_/g, " ")}</th>)}</tr></thead><tbody>
+    {rows.map((row, index) => <tr key={row.id || row.order_id || row.order_number || row.set_id || row.reference || index}>{keys.map((key) => <td key={key}><DisplayValue value={row[key]} /></td>)}</tr>)}
+  </tbody></table></div>;
+}
+
+export default function Dashboard({ role }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [extraError, setExtraError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState("");
+  const [createdSchool, setCreatedSchool] = useState(null);
+  const [form, setForm] = useState({ schoolName: "", commissionPercent: "60", platformFeePercent: "5", linkedBankAccountId: "" });
+  const [publisher, setPublisher] = useState({ publisherName: "", contactPhone: "", contactEmail: "", delhiveryPickupName: "", pickupAddress: "", platformFeePercent: "5", isInhouse: false, linkedBankAccountId: "" });
+  const [classForm, setClassForm] = useState({ schoolId: "", className: "", academicYear: "", enrolledStudents: "" });
+  const [catalog, setCatalog] = useState([]);
+  const [settlements, setSettlements] = useState([]);
+  const [catalogDrafts, setCatalogDrafts] = useState({});
+  const [catalogForm, setCatalogForm] = useState({ schoolId: "", className: "", setTitle: "", price: "", availableStock: "", academicYear: "" });
+  const isVendor = role === "vendor";
+  const isSchool = role === "school-admin";
+
+  async function load() {
+    setLoading(true);
+    setError("");
+    setExtraError("");
+    try {
+      const endpoints = [api(paths[role])];
+      if (isVendor) endpoints.push(api("/vendor/book-sets"), api("/vendor/settlements"));
+      if (isSchool) endpoints.push(api("/school-admin/settlements"));
+      const results = await Promise.allSettled(endpoints);
+      if (results[0].status === "rejected") throw results[0].reason;
+      setData(results[0].value);
+      if (isVendor) {
+        if (results[1].status === "fulfilled") setCatalog(rowsFrom(results[1].value));
+        if (results[2].status === "fulfilled") setSettlements(rowsFrom(results[2].value));
+        const failures = [results[1], results[2]].filter((result) => result.status === "rejected");
+        if (failures.length) setExtraError(failures.map((result) => friendlyError(result.reason)).join(" "));
+      } else if (isSchool) {
+        if (results[1].status === "fulfilled") setSettlements(rowsFrom(results[1].value));
+        else setExtraError(friendlyError(results[1].reason));
+      }
+    }
+    catch (e) { setError(friendlyError(e)); }
+    finally { setLoading(false); }
+  }
+
+  useEffect(() => { load(); }, [role]);
+
+  const title = isVendor ? "Vendor dashboard" : isSchool ? "School overview" : "Platform overview";
+  const summary = data && (data.summary || data.analytics || data);
+  const orders = isSchool ? (data?.classes || []) : Array.isArray(data) ? data : data?.orders || data?.recentOrders || [];
+  const schoolClasses = Array.isArray(data?.classes) ? data.classes : [];
+  const settlementSummary = summary?.settlements;
+  const settlementMetric = Array.isArray(settlementSummary)
+    ? `${settlementSummary.length} records`
+    : settlementSummary?.total_amount ?? settlementSummary?.gross_amount ?? settlementSummary?.amount ?? settlementSummary?.total_settlements ?? settlementSummary?.count
+      ?? (settlementSummary && typeof settlementSummary === "object"
+        ? Object.entries(settlementSummary).filter(([, value]) => ["string", "number"].includes(typeof value)).slice(0, 2).map(([key, value]) => `${key.replace(/_/g, " ")}: ${value}`).join(" · ")
+        : settlementSummary);
+  const openVendorOrders = orders.filter((order) => ["PROCESSING", "PACKED"].includes(order.delivery_status)).length;
+  const readyVendorOrders = orders.filter((order) => order.delivery_status === "READY_TO_SERVE").length;
+  const completedVendorOrders = orders.filter((order) => order.delivery_status === "DELIVERED").length;
+  const metrics = isVendor
+    ? [["Open orders", openVendorOrders, "Orders waiting to be fulfilled"], ["Ready for pickup", readyVendorOrders, "Marked ready by your team"], ["Completed", completedVendorOrders, "Orders delivered"]]
+    : isSchool
+      ? [["Orders this term", summary?.totals?.total_orders, "Across your school"], ["Gross sales", summary?.totals?.gross_sales != null ? `₹${Number(summary.totals.gross_sales).toLocaleString("en-IN")}` : undefined, "Total sales returned by analytics"], ["Settlements", settlementMetric, "Settlement summary from analytics"]]
+      : [["Schools", summary?.schools ?? summary?.schoolCount, "Registered on the platform"], ["Publishers", summary?.publishers ?? summary?.publisherCount, "Connected partners"], ["Orders", summary?.orders ?? summary?.totalOrders, "Platform-wide total"]];
+
+  async function markReady(id) {
+    setBusy(String(id)); setMessage(""); setError("");
+    try {
+      await api(`/vendor/orders/${encodeURIComponent(id)}/ready`, { method: "PATCH" });
+      setMessage("Order updated as ready."); await load();
+    } catch (e) { setError(friendlyError(e)); }
+    finally { setBusy(""); }
+  }
+
+  async function submitManage(kind, event) {
+    event.preventDefault(); setMessage(""); setError("");
+    const isSchoolForm = kind === "school";
+    try {
+      const result = await api(isSchoolForm ? "/admin/schools" : "/admin/publishers", {
+        method: "POST",
+        body: isSchoolForm
+          ? { ...form, commissionPercent: Number(form.commissionPercent), platformFeePercent: Number(form.platformFeePercent) }
+          : { ...publisher, platformFeePercent: Number(publisher.platformFeePercent) },
+      });
+      setMessage(`${isSchoolForm ? "School" : "Publisher"} submitted successfully.`);
+      setCreatedSchool(isSchoolForm ? result?.school || null : null);
+      if (isSchoolForm) setForm({ schoolName: "", commissionPercent: "60", platformFeePercent: "5", linkedBankAccountId: "" });
+      else setPublisher({ publisherName: "", contactPhone: "", contactEmail: "", delhiveryPickupName: "", pickupAddress: "", platformFeePercent: "5", isInhouse: false, linkedBankAccountId: "" });
+      await load();
+    } catch (e) { setError(friendlyError(e)); }
+  }
+
+  async function submitClass(event) {
+    event.preventDefault(); setMessage(""); setError(""); setBusy("class");
+    try {
+      await api("/admin/classes", {
+        method: "POST",
+        body: { ...classForm, enrolledStudents: Number(classForm.enrolledStudents) },
+      });
+      setClassForm({ schoolId: "", className: "", academicYear: "", enrolledStudents: "" });
+      setMessage("Class enrollment configuration submitted.");
+      await load();
+    } catch (e) { setError(friendlyError(e)); }
+    finally { setBusy(""); }
+  }
+
+  async function createBookSet(event) {
+    event.preventDefault(); setMessage(""); setError(""); setBusy("new-bookset");
+    try {
+      await api("/vendor/book-sets", {
+        method: "POST",
+        body: {
+          ...catalogForm,
+          price: Number(catalogForm.price),
+          availableStock: Number(catalogForm.availableStock),
+        },
+      });
+      setCatalogForm({ schoolId: "", className: "", setTitle: "", price: "", availableStock: "", academicYear: "" });
+      setMessage("Book set added to your catalog.");
+      await load();
+    } catch (e) { setError(friendlyError(e)); }
+    finally { setBusy(""); }
+  }
+
+  async function updateBookSet(id, draft) {
+    if (!id) return;
+    setMessage(""); setError(""); setBusy(`bookset-${id}`);
+    try {
+      await api(`/vendor/book-sets/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: { setTitle: draft.setTitle, price: Number(draft.price), availableStock: Number(draft.availableStock) },
+      });
+      setMessage("Book set and stock updated.");
+      await load();
+    } catch (e) { setError(friendlyError(e)); }
+    finally { setBusy(""); }
+  }
+
+  function changeCatalogDraft(item, id, key, value) {
+    setCatalogDrafts((current) => ({
+      ...current,
+      [id]: { setTitle: item.set_title || "", price: item.price ?? "", availableStock: item.available_stock ?? "", ...current[id], [key]: value },
+    }));
+  }
+
+  function signOut() {
+    window.localStorage.removeItem("techie_token");
+    window.localStorage.removeItem("techie_user");
+    window.location.href = "/login";
+  }
+
+  return (
+    <main className="page-bg">
+      <div className="shell dashboard-layout">
+        <aside className="side-nav" aria-label="Dashboard navigation">
+          {(menus[role] || []).map(([label, href, Icon], index) => <Link className={index === 0 ? "active" : ""} href={href} key={href}><Icon size={17} />{label}</Link>)}
+          <button type="button" className="button button-outline button-small" style={{ marginTop: 10, justifyContent: "flex-start" }} onClick={signOut}><LogOut size={15} /> Sign out</button>
+        </aside>
+        <section className="dash-main">
+          <div className="dash-header">
+            <div><h1>{title}</h1><p>A clear snapshot of what’s happening today.</p></div>
+            <button type="button" onClick={load} className="button button-outline button-small" disabled={loading}><RefreshCw size={14} /> Refresh</button>
+          </div>
+          <Notice>{error}</Notice><Notice>{extraError}</Notice><Notice type="success">{message}</Notice>
+          {role === "admin" && createdSchool && <section className="card" style={{ display: "flex", alignItems: "center", gap: 20, flexWrap: "wrap" }}>
+            {createdSchool.qr_code_url && <img src={createdSchool.qr_code_url} width="160" height="160" alt={`QR code for ${createdSchool.school_name}`} />}
+            <div><h2 className="panel-title">School onboarded</h2><p>{createdSchool.school_name}</p><p><strong>School code: {createdSchool.school_code}</strong></p><Link className="inline-link" href={`/school/${encodeURIComponent(createdSchool.school_code)}`}>Open school storefront</Link></div>
+          </section>}
+          {loading && <div className="card empty-state">Loading your latest data…</div>}
+          {!loading && !error && <>
+            <div className="stat-grid">{metrics.map(([label, value, note]) => <Metric key={label} label={label} value={value} note={note} />)}</div>
+            <div className="dashboard-content">
+              <section className="card" id={isSchool ? "analytics" : "orders"}>
+                <h2 className="panel-title">{isVendor ? "Recent orders" : isSchool ? "Class purchase progress" : "Platform summary"}</h2>
+                {isSchool ? schoolClasses.length ? <div className="table-wrap"><table><thead><tr><th>Class</th><th>Year</th><th>Enrollment</th><th>Purchased</th><th>Pending</th><th>Progress</th></tr></thead><tbody>
+                  {schoolClasses.map((item, index) => {
+                    const enrolled = Number(item.enrolled_students || 0);
+                    const purchased = Number(item.students_purchased || 0);
+                    const pending = Number(item.students_pending || 0);
+                    const purchasedPercent = enrolled > 0 ? Math.min(100, purchased / enrolled * 100) : 0;
+                    const pendingPercent = enrolled > 0 ? Math.min(100 - purchasedPercent, pending / enrolled * 100) : 0;
+                    return <tr key={`${item.class_name || "class"}-${item.academic_year || index}`}>
+                      <td>{item.class_name || "Class"}</td><td>{item.academic_year || "—"}</td><td>{enrolled}</td><td>{purchased}</td><td>{pending}</td>
+                      <td style={{ minWidth: 130 }}><div aria-label={`${purchased} purchased, ${pending} pending`} style={{ display: "flex", height: 8, background: "#e7ece5", borderRadius: 8, overflow: "hidden" }}><div style={{ height: "100%", width: `${purchasedPercent}%`, background: "var(--forest)" }} /><div style={{ height: "100%", width: `${pendingPercent}%`, background: "#e8b75f" }} /></div><small className="muted">{enrolled ? `${Math.round(purchasedPercent)}% purchased · ${Math.round(pendingPercent)}% pending` : "Configure enrollment to show progress"}</small></td>
+                    </tr>;
+                  })}
+                </tbody></table></div> : <div className="empty-state">No classes were returned by analytics. Enrollment counts will appear here after classes are configured.</div>
+                  : orders.length ? <div className="table-wrap"><table><thead><tr>{Object.keys(orders[0]).slice(0, 5).map((key) => <th key={key}>{key.replace(/([A-Z])/g, " $1").replace(/_/g, " ")}</th>)}{isVendor && <th>Action</th>}</tr></thead><tbody>
+                    {orders.map((order, index) => {
+                      const orderId = order.order_id ?? order.id;
+                      const readyStatus = ["READY_TO_SERVE", "SHIPPED", "DELIVERED"].includes(order.delivery_status);
+                      return <tr key={orderId || order.order_number || index}>{Object.keys(orders[0]).slice(0, 5).map((key) => <td key={key}><DisplayValue value={order[key]} /></td>)}{isVendor && <td><button className="button button-soft button-small" type="button" disabled={!orderId || readyStatus || busy === String(orderId)} onClick={() => markReady(orderId)}>{busy === String(orderId) ? "Saving…" : readyStatus ? order.delivery_status.replace(/_/g, " ") : "Ready to serve"} <ArrowUpRight size={13} /></button></td>}</tr>;
+                    })}
+                  </tbody></table></div> : <div className="empty-state">No recent records were returned by the service.</div>}
+              </section>
+              {isVendor && <>
+                <section id="catalog" className="card">
+                  <div className="section-heading" style={{ marginBottom: 15 }}><div><h2 className="panel-title" style={{ marginBottom: 0 }}>Book sets & stock</h2><p style={{ fontSize: 13, marginTop: 6 }}>Edit catalog details and available quantities. Changes are sent to the vendor service.</p></div></div>
+                  {catalog.length ? <div className="table-wrap"><table><thead><tr><th>Book set</th><th>Class</th><th>Price</th><th>Stock</th><th>Update</th></tr></thead><tbody>
+                    {catalog.map((item, index) => {
+                      const id = item.set_id ?? item.id ?? item._id;
+                      const key = String(id ?? index);
+                      const draft = catalogDrafts[key] || { setTitle: item.set_title || "", price: item.price ?? "", availableStock: item.available_stock ?? "" };
+                      return <tr key={key}>
+                        <td><input className="field" aria-label="Book set title" value={draft.setTitle} onChange={(e) => changeCatalogDraft(item, key, "setTitle", e.target.value)} /></td>
+                        <td>{item.class_name || "—"}</td>
+                        <td><input className="field" aria-label="Book set price" type="number" min="0" step="0.01" value={draft.price} onChange={(e) => changeCatalogDraft(item, key, "price", e.target.value)} /></td>
+                        <td><input className="field" aria-label="Available stock" type="number" min="0" step="1" value={draft.availableStock} onChange={(e) => changeCatalogDraft(item, key, "availableStock", e.target.value)} /></td>
+                        <td><button className="button button-soft button-small" type="button" disabled={!id || busy === `bookset-${id}`} onClick={() => updateBookSet(id, draft)}>{busy === `bookset-${id}` ? "Saving…" : "Save"}</button></td>
+                      </tr>;
+                    })}
+                  </tbody></table></div> : <div className="empty-state">No catalog items were returned. Add a book set below to get started.</div>}
+                </section>
+                <form id="new-book-set" className="card" onSubmit={createBookSet}>
+                  <h2 className="panel-title">Add a book set</h2>
+                  <div className="feature-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))" }}>
+                    <div><label className="form-label" htmlFor="bookset-school">School ID</label><input id="bookset-school" className="field" required value={catalogForm.schoolId} onChange={(e) => setCatalogForm({ ...catalogForm, schoolId: e.target.value })} /></div>
+                    <div><label className="form-label" htmlFor="bookset-class">Class</label><input id="bookset-class" className="field" required value={catalogForm.className} onChange={(e) => setCatalogForm({ ...catalogForm, className: e.target.value })} /></div>
+                    <div><label className="form-label" htmlFor="bookset-name">Set title</label><input id="bookset-name" className="field" required value={catalogForm.setTitle} onChange={(e) => setCatalogForm({ ...catalogForm, setTitle: e.target.value })} /></div>
+                    <div><label className="form-label" htmlFor="bookset-price">Price</label><input id="bookset-price" className="field" type="number" min="0" step="0.01" required value={catalogForm.price} onChange={(e) => setCatalogForm({ ...catalogForm, price: e.target.value })} /></div>
+                    <div><label className="form-label" htmlFor="bookset-stock">Available stock</label><input id="bookset-stock" className="field" type="number" min="0" step="1" required value={catalogForm.availableStock} onChange={(e) => setCatalogForm({ ...catalogForm, availableStock: e.target.value })} /></div>
+                    <div><label className="form-label" htmlFor="bookset-year">Academic year</label><input id="bookset-year" className="field" required value={catalogForm.academicYear} onChange={(e) => setCatalogForm({ ...catalogForm, academicYear: e.target.value })} /></div>
+                  </div>
+                  <button className="button button-primary" style={{ marginTop: 17 }} disabled={busy === "new-bookset"}>{busy === "new-bookset" ? "Adding…" : "Add to catalog"} <ArrowUpRight size={15} /></button>
+                </form>
+                <section id="settlements" className="card"><h2 className="panel-title">Settlements</h2><p className="page-subtitle" style={{ margin: "-9px 0 15px" }}>Payout and settlement records returned for your vendor account.</p><DataTable rows={settlements} emptyText="No settlement records are currently available." /></section>
+              </>}
+              {isSchool && <section id="settlements" className="card"><h2 className="panel-title">School settlements</h2><p className="page-subtitle" style={{ margin: "-9px 0 15px" }}>Review the latest settlement records associated with your school.</p><DataTable rows={settlements} emptyText="No settlement records are currently available." /></section>}
+              {role === "admin" && <section id="manage" className="feature-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))" }}>
+                <form className="card" onSubmit={(e) => submitManage("school", e)}>
+                  <h2 className="panel-title"><Building2 size={17} style={{ verticalAlign: "middle", marginRight: 7 }} /> Add a school</h2>
+                  <label className="form-label" htmlFor="school-name">School name</label><input id="school-name" className="field" required value={form.schoolName} onChange={(e) => setForm({ ...form, schoolName: e.target.value })} />
+                  <label className="form-label" htmlFor="school-commission" style={{ marginTop: 14 }}>Commission percent</label><input id="school-commission" className="field" type="number" min="0" max="100" step="0.01" required value={form.commissionPercent} onChange={(e) => setForm({ ...form, commissionPercent: e.target.value })} />
+                  <label className="form-label" htmlFor="school-platform-fee" style={{ marginTop: 14 }}>Platform fee percent</label><input id="school-platform-fee" className="field" type="number" min="0" max="100" step="0.01" required value={form.platformFeePercent} onChange={(e) => setForm({ ...form, platformFeePercent: e.target.value })} />
+                  <label className="form-label" htmlFor="school-bank" style={{ marginTop: 14 }}>Linked bank account ID (optional for COD)</label><input id="school-bank" className="field" value={form.linkedBankAccountId} onChange={(e) => setForm({ ...form, linkedBankAccountId: e.target.value })} />
+                  <button className="button button-primary" style={{ marginTop: 17, width: "100%" }}>Submit school</button>
+                </form>
+                <form className="card" onSubmit={(e) => submitManage("publisher", e)}>
+                  <h2 className="panel-title"><Users size={17} style={{ verticalAlign: "middle", marginRight: 7 }} /> Add a publisher</h2>
+                  <label className="form-label" htmlFor="publisher-name">Publisher name</label><input id="publisher-name" className="field" required value={publisher.publisherName} onChange={(e) => setPublisher({ ...publisher, publisherName: e.target.value })} />
+                  <label className="form-label" htmlFor="publisher-phone" style={{ marginTop: 14 }}>Contact phone</label><input id="publisher-phone" className="field" required value={publisher.contactPhone} onChange={(e) => setPublisher({ ...publisher, contactPhone: e.target.value })} />
+                  <label className="form-label" htmlFor="publisher-email" style={{ marginTop: 14 }}>Contact email</label><input id="publisher-email" className="field" type="email" required value={publisher.contactEmail} onChange={(e) => setPublisher({ ...publisher, contactEmail: e.target.value })} />
+                  <label className="form-label" htmlFor="pickup-name" style={{ marginTop: 14 }}>Delhivery pickup name</label><input id="pickup-name" className="field" required value={publisher.delhiveryPickupName} onChange={(e) => setPublisher({ ...publisher, delhiveryPickupName: e.target.value })} />
+                  <label className="form-label" htmlFor="pickup-address" style={{ marginTop: 14 }}>Pickup address</label><textarea id="pickup-address" className="field" required rows={2} value={publisher.pickupAddress} onChange={(e) => setPublisher({ ...publisher, pickupAddress: e.target.value })} />
+                  <label className="form-label" htmlFor="publisher-fee" style={{ marginTop: 14 }}>Platform fee percent</label><input id="publisher-fee" className="field" type="number" min="0" max="100" step="0.01" required value={publisher.platformFeePercent} onChange={(e) => setPublisher({ ...publisher, platformFeePercent: e.target.value })} />
+                  <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 14, fontSize: 13 }}><input type="checkbox" checked={publisher.isInhouse} onChange={(e) => setPublisher({ ...publisher, isInhouse: e.target.checked })} /> In-house publisher</label>
+                  <label className="form-label" htmlFor="publisher-bank" style={{ marginTop: 14 }}>Linked bank account ID (optional for COD)</label><input id="publisher-bank" className="field" value={publisher.linkedBankAccountId} onChange={(e) => setPublisher({ ...publisher, linkedBankAccountId: e.target.value })} />
+                  <button className="button button-primary" style={{ marginTop: 17, width: "100%" }}>Submit publisher</button>
+                </form>
+                <form id="classes" className="card" onSubmit={submitClass}>
+                  <h2 className="panel-title"><ClipboardList size={17} style={{ verticalAlign: "middle", marginRight: 7 }} /> Configure a class</h2>
+                  <label className="form-label" htmlFor="class-school-id">School ID</label><input id="class-school-id" className="field" required value={classForm.schoolId} onChange={(e) => setClassForm({ ...classForm, schoolId: e.target.value })} />
+                  <label className="form-label" htmlFor="class-name" style={{ marginTop: 14 }}>Class name</label><input id="class-name" className="field" required value={classForm.className} onChange={(e) => setClassForm({ ...classForm, className: e.target.value })} placeholder="e.g. Grade 4" />
+                  <label className="form-label" htmlFor="academic-year" style={{ marginTop: 14 }}>Academic year</label><input id="academic-year" className="field" required value={classForm.academicYear} onChange={(e) => setClassForm({ ...classForm, academicYear: e.target.value })} placeholder="e.g. 2026–27" />
+                  <label className="form-label" htmlFor="enrolled-students" style={{ marginTop: 14 }}>Enrolled students</label><input id="enrolled-students" className="field" type="number" min="0" step="1" required value={classForm.enrolledStudents} onChange={(e) => setClassForm({ ...classForm, enrolledStudents: e.target.value })} />
+                  <button className="button button-primary" style={{ marginTop: 17, width: "100%" }} disabled={busy === "class"}>{busy === "class" ? "Submitting…" : "Save class configuration"}</button>
+                </form>
+              </section>}
+            </div>
+          </>}
+        </section>
+      </div>
+    </main>
+  );
+}
