@@ -12,6 +12,18 @@ const paths = {
   admin: "/admin/summary",
 };
 
+const dashboardRoles = {
+  vendor: "VENDOR",
+  "school-admin": "SCHOOL_ADMIN",
+  admin: "SUPER_ADMIN",
+};
+
+const dashboardPaths = {
+  VENDOR: "/vendor/dashboard",
+  SCHOOL_ADMIN: "/school-admin/dashboard",
+  SUPER_ADMIN: "/admin/dashboard",
+};
+
 const menus = {
   vendor: [["Overview", "/vendor/dashboard", Store], ["Orders", "/vendor/dashboard#orders", ClipboardList], ["Catalog", "/vendor/dashboard#catalog", Building2], ["Settlements", "/vendor/dashboard#settlements", BarChart3]],
   "school-admin": [["Overview", "/school-admin/dashboard", BarChart3], ["Analytics", "/school-admin/dashboard#analytics", ClipboardList], ["Settlements", "/school-admin/dashboard#settlements", ClipboardList]],
@@ -54,6 +66,7 @@ export default function Dashboard({ role }) {
   const [error, setError] = useState("");
   const [extraError, setExtraError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [authorized, setAuthorized] = useState(false);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [createdSchool, setCreatedSchool] = useState(null);
@@ -83,6 +96,9 @@ export default function Dashboard({ role }) {
       if (isSchool) endpoints.push(api("/school-admin/settlements"), api("/school-admin/students"));
       if (role === "admin") endpoints.push(api("/admin/users"), api("/admin/user-options"));
       const results = await Promise.allSettled(endpoints);
+      const authFailure = results.find((result) =>
+        result.status === "rejected" && result.reason?.status === 401);
+      if (authFailure) throw authFailure.reason;
       if (results[0].status === "rejected") throw results[0].reason;
       setData(results[0].value);
       if (isVendor) {
@@ -102,11 +118,41 @@ export default function Dashboard({ role }) {
         if (failures.length) setExtraError(failures.map((result) => friendlyError(result.reason)).join(" "));
       }
     }
-    catch (e) { setError(friendlyError(e)); }
+    catch (e) {
+      if (e?.status === 401) {
+        setAuthorized(false);
+        window.localStorage.removeItem("techie_token");
+        window.localStorage.removeItem("techie_user");
+        const next = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        window.location.replace(`/login?next=${encodeURIComponent(next)}`);
+        return;
+      }
+      setError(friendlyError(e));
+    }
     finally { setLoading(false); }
   }
 
-  useEffect(() => { load(); }, [role]);
+  useEffect(() => {
+    let user = null;
+    try { user = JSON.parse(window.localStorage.getItem("techie_user") || "null"); } catch { user = null; }
+    const token = window.localStorage.getItem("techie_token");
+    const actualRole = String(user?.role || "").toUpperCase();
+    const requiredRole = dashboardRoles[role];
+    if (token && actualRole === requiredRole) {
+      setAuthorized(true);
+      return;
+    }
+    if (token && actualRole && actualRole !== requiredRole) {
+      window.location.replace(dashboardPaths[actualRole] || "/");
+      return;
+    }
+    const next = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.location.replace(`/login?next=${encodeURIComponent(next)}`);
+  }, [role]);
+
+  useEffect(() => {
+    if (authorized) load();
+  }, [role, authorized]);
 
   const title = isVendor ? "Vendor dashboard" : isSchool ? "School overview" : "Platform overview";
   const summary = data && (data.summary || data.analytics || data);
@@ -276,6 +322,8 @@ export default function Dashboard({ role }) {
     window.localStorage.removeItem("techie_user");
     window.location.href = "/login";
   }
+
+  if (!authorized) return <main className="page-bg"><div className="shell empty-state">Checking your sign-in…</div></main>;
 
   return (
     <main className="page-bg">
