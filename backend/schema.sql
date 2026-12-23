@@ -60,6 +60,19 @@ CREATE TABLE IF NOT EXISTS school_classes (
     UNIQUE (school_id, class_name, academic_year)
 );
 
+CREATE TABLE IF NOT EXISTS students (
+    student_id BIGSERIAL PRIMARY KEY,
+    school_id BIGINT NOT NULL REFERENCES schools (school_id) ON DELETE CASCADE,
+    class_name TEXT NOT NULL,
+    academic_year TEXT NOT NULL,
+    student_name TEXT NOT NULL,
+    parent_phone TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (school_id, class_name, academic_year, student_name, parent_phone),
+    FOREIGN KEY (school_id, class_name, academic_year)
+        REFERENCES school_classes (school_id, class_name, academic_year) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS book_sets (
     set_id BIGSERIAL PRIMARY KEY,
     school_id BIGINT NOT NULL REFERENCES schools (school_id) ON DELETE RESTRICT,
@@ -77,6 +90,7 @@ CREATE TABLE IF NOT EXISTS orders (
     order_number TEXT NOT NULL UNIQUE,
     school_id BIGINT NOT NULL REFERENCES schools (school_id) ON DELETE RESTRICT,
     set_id BIGINT NOT NULL REFERENCES book_sets (set_id) ON DELETE RESTRICT,
+    student_id BIGINT REFERENCES students (student_id) ON DELETE RESTRICT,
     publisher_id BIGINT NOT NULL REFERENCES publishers (publisher_id) ON DELETE RESTRICT,
     student_name TEXT NOT NULL,
     parent_phone TEXT NOT NULL,
@@ -96,6 +110,9 @@ CREATE TABLE IF NOT EXISTS orders (
     gateway_payment_id TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE orders
+    ADD COLUMN IF NOT EXISTS student_id BIGINT REFERENCES students (student_id) ON DELETE RESTRICT;
 
 CREATE TABLE IF NOT EXISTS payment_settlements (
     settlement_id BIGSERIAL PRIMARY KEY,
@@ -136,6 +153,10 @@ CREATE INDEX IF NOT EXISTS idx_school_classes_school
     ON school_classes (school_id, academic_year);
 CREATE INDEX IF NOT EXISTS idx_orders_school_created
     ON orders (school_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_students_parent_school_class
+    ON students (parent_phone, school_id, class_name, academic_year);
+CREATE INDEX IF NOT EXISTS idx_orders_student_id
+    ON orders (student_id);
 CREATE INDEX IF NOT EXISTS idx_orders_publisher_status
     ON orders (publisher_id, delivery_status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_parent_phone

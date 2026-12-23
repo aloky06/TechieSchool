@@ -8,6 +8,8 @@ const router = express.Router();
 router.use(authenticate, authorize('SUPER_ADMIN'));
 router.get('/summary', asyncHandler(controller.getSummary));
 router.get('/users', asyncHandler(controller.listUsers));
+router.get('/user-options', asyncHandler(controller.getUserOptions));
+router.post('/users', validateJsonBody, asyncHandler(controller.createUser));
 router.put('/users/:id/credentials', validateJsonBody, asyncHandler(controller.setUserCredentials));
 router.post('/schools', validateJsonBody, asyncHandler(controller.createSchool));
 router.post('/publishers', validateJsonBody, asyncHandler(controller.createPublisher));

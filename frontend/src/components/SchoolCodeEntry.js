@@ -10,8 +10,7 @@ export default function SchoolCodeEntry() {
     event.preventDefault();
     const schoolCode = code.trim();
     if (schoolCode) {
-      const next = `/school/${encodeURIComponent(schoolCode)}`;
-      window.location.href = `/login?next=${encodeURIComponent(next)}`;
+      window.location.href = `/school/${encodeURIComponent(schoolCode)}`;
     }
   }
 

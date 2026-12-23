@@ -8,17 +8,60 @@ function makeSchoolCode() {
 }
 
 async function getSummary(req, res) {
-  const [counts, schools, settlements, orders] = await Promise.all([
+  const [counts, schools, publishers, parents, students, studentOrders, settlements, orders] = await Promise.all([
     pool.query(
       `SELECT (SELECT COUNT(*)::integer FROM schools) AS schools,
               (SELECT COUNT(*)::integer FROM publishers) AS publishers,
-              (SELECT COUNT(*)::integer FROM orders) AS orders`,
+              (SELECT COUNT(*)::integer FROM orders) AS orders,
+              (SELECT COUNT(*)::integer FROM users WHERE role = 'PARENT') AS parents,
+              (SELECT COUNT(*)::integer FROM students) AS students`,
     ),
     pool.query(
       `SELECT school_id, school_name, school_code, qr_code_url,
               commission_percent, platform_fee_percent, status, created_at
          FROM schools
         ORDER BY created_at DESC`,
+    ),
+    pool.query(
+      `SELECT publisher_id, publisher_name, contact_email, contact_phone,
+              platform_fee_percent, is_inhouse, created_at
+         FROM publishers
+        ORDER BY created_at DESC`,
+    ),
+    pool.query(
+      `SELECT u.user_id, u.phone,
+              COUNT(DISTINCT st.student_id)::integer AS students,
+              COUNT(DISTINCT o.order_id)::integer AS orders,
+              u.created_at
+         FROM users u
+         LEFT JOIN students st ON st.parent_phone = u.phone
+         LEFT JOIN orders o
+           ON o.parent_phone = u.phone AND o.delivery_status <> 'CANCELLED'
+        WHERE u.role = 'PARENT'
+        GROUP BY u.user_id
+        ORDER BY u.created_at DESC`,
+    ),
+    pool.query(
+      `SELECT st.student_id, st.student_name, st.parent_phone, s.school_name,
+              st.class_name, st.academic_year,
+              COUNT(DISTINCT o.order_id)::integer AS orders,
+              COUNT(DISTINCT o.order_id) FILTER (WHERE o.payment_status = 'PAID')::integer AS paid_orders
+         FROM students st
+         JOIN schools s ON s.school_id = st.school_id
+         LEFT JOIN orders o
+           ON o.student_id = st.student_id AND o.delivery_status <> 'CANCELLED'
+        GROUP BY st.student_id, s.school_name
+        ORDER BY s.school_name, st.class_name, st.student_name`,
+    ),
+    pool.query(
+      `SELECT o.student_name, o.parent_phone, s.school_name, p.publisher_name,
+              b.class_name, o.order_number, o.payment_status, o.delivery_status,
+              o.created_at
+         FROM orders o
+         JOIN schools s ON s.school_id = o.school_id
+         JOIN publishers p ON p.publisher_id = o.publisher_id
+         JOIN book_sets b ON b.set_id = o.set_id
+        ORDER BY o.created_at DESC`,
     ),
     pool.query(
       `SELECT COALESCE(SUM(ps.total_platform_revenue), 0)::numeric AS platform_revenue,
@@ -40,6 +83,10 @@ async function getSummary(req, res) {
   return res.json({
     counts: counts.rows[0],
     schools: schools.rows,
+    publishers: publishers.rows,
+    parents: parents.rows,
+    students: students.rows,
+    studentOrders: studentOrders.rows,
     totals: { ...counts.rows[0], ...settlements.rows[0] },
     recentOrders: orders.rows,
   });
@@ -138,6 +185,76 @@ async function listUsers(req, res) {
   return res.json({ users: result.rows });
 }
 
+async function getUserOptions(req, res) {
+  const [schools, publishers] = await Promise.all([
+    pool.query(
+      `SELECT school_id, school_name
+         FROM schools
+        WHERE status = 'ACTIVE'
+        ORDER BY school_name`,
+    ),
+    pool.query(
+      `SELECT publisher_id, publisher_name
+         FROM publishers
+        ORDER BY publisher_name`,
+    ),
+  ]);
+  return res.json({ schools: schools.rows, publishers: publishers.rows });
+}
+
+async function createUser(req, res) {
+  const phone = typeof req.body.phone === 'string'
+    ? req.body.phone.replace(/[\s()-]/g, '')
+    : '';
+  const role = typeof req.body.role === 'string' ? req.body.role : '';
+  const loginId = typeof req.body.loginId === 'string' ? req.body.loginId.trim() : '';
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  const rawEntityId = req.body.linkedEntityId;
+  const linkedEntityId = rawEntityId === undefined || rawEntityId === null || rawEntityId === ''
+    ? null
+    : Number(rawEntityId);
+  const validRoles = ['PARENT', 'VENDOR', 'SCHOOL_ADMIN', 'SUPER_ADMIN'];
+  const needsEntity = role === 'VENDOR' || role === 'SCHOOL_ADMIN';
+
+  if (!/^\+?[1-9]\d{7,14}$/.test(phone)
+      || !validRoles.includes(role)
+      || !/^[A-Za-z0-9._-]{3,50}$/.test(loginId)
+      || password.length < 12 || password.length > 128
+      || (needsEntity && (!Number.isSafeInteger(linkedEntityId) || linkedEntityId < 1))
+      || (!needsEntity && linkedEntityId !== null)) {
+    return res.status(400).json({
+      error: 'Provide a valid phone, role, linked school or publisher when required, login ID, and 12-128 character password.',
+    });
+  }
+
+  const passwordHash = await passwordService.hashPassword(password);
+  try {
+    const result = await pool.query(
+      `INSERT INTO users (phone, role, linked_entity_id, login_id, password_hash)
+       SELECT $1, $2, $3, $4, $5
+        WHERE ($2 = 'SCHOOL_ADMIN' AND EXISTS (
+                 SELECT 1 FROM schools WHERE school_id = $3 AND status = 'ACTIVE'
+               ))
+           OR ($2 = 'VENDOR' AND EXISTS (
+                 SELECT 1 FROM publishers WHERE publisher_id = $3
+               ))
+           OR ($2 IN ('PARENT', 'SUPER_ADMIN') AND $3 IS NULL)
+       RETURNING user_id, phone, role, linked_entity_id, login_id,
+                 (password_hash IS NOT NULL) AS has_password`,
+      [phone, role, linkedEntityId, loginId, passwordHash],
+    );
+    if (!result.rows.length) {
+      return res.status(400).json({ error: 'The selected school or publisher was not found or is inactive.' });
+    }
+    return res.status(201).json({ user: result.rows[0] });
+  } catch (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'That phone number or login ID is already assigned to another user.' });
+    }
+    throw error;
+  }
+}
+
 async function setUserCredentials(req, res) {
   const userId = Number(req.params.id);
   const loginId = typeof req.body.loginId === 'string' ? req.body.loginId.trim() : '';
@@ -175,7 +292,9 @@ module.exports = {
   configureClass,
   createPublisher,
   createSchool,
+  createUser,
   getSummary,
+  getUserOptions,
   listUsers,
   setUserCredentials,
 };

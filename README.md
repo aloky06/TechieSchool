@@ -13,6 +13,11 @@
   do not commit `.env` files.
 - The example OTP provider is for development only. Configure a real OTP
   provider and payment credentials before enabling those production flows.
-- Login ID and password credentials can be set or reset by a super admin from
-  the dashboard's **User credentials** section. Run `backend/schema.sql` to add
-  the credential columns and unique login ID index before using password login.
+- School admins add students to configured classes with a parent/guardian
+  mobile number. Parents must sign in with that number to see the matching
+  student on the school's QR storefront.
+- A super admin can create school-admin and publisher accounts for existing
+  schools and publishers, and set or reset credentials from the dashboard's
+  **User accounts** section. The admin overview includes platform-wide school,
+  publisher, parent, student-order, and order data. Run `backend/schema.sql` to
+  add the credential columns and unique login ID index before using password login.

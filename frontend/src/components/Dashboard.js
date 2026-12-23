@@ -15,7 +15,7 @@ const paths = {
 const menus = {
   vendor: [["Overview", "/vendor/dashboard", Store], ["Orders", "/vendor/dashboard#orders", ClipboardList], ["Catalog", "/vendor/dashboard#catalog", Building2], ["Settlements", "/vendor/dashboard#settlements", BarChart3]],
   "school-admin": [["Overview", "/school-admin/dashboard", BarChart3], ["Analytics", "/school-admin/dashboard#analytics", ClipboardList], ["Settlements", "/school-admin/dashboard#settlements", ClipboardList]],
-  admin: [["Overview", "/admin/dashboard", BarChart3], ["Schools & publishers", "/admin/dashboard#manage", Building2], ["Classes", "/admin/dashboard#classes", ClipboardList], ["User credentials", "/admin/dashboard#users", Users]],
+  admin: [["Overview", "/admin/dashboard", BarChart3], ["Schools", "/admin/dashboard#schools", Building2], ["Publishers", "/admin/dashboard#publishers", Store], ["Parents & students", "/admin/dashboard#parents", Users], ["Management", "/admin/dashboard#manage", Building2], ["Classes", "/admin/dashboard#classes", ClipboardList], ["User accounts", "/admin/dashboard#users", Users]],
 };
 
 function numberValue(value, fallback = "—") {
@@ -41,9 +41,9 @@ function rowsFrom(value) {
   return [];
 }
 
-function DataTable({ rows, emptyText }) {
+function DataTable({ rows, emptyText, columns }) {
   if (!rows.length) return <div className="empty-state">{emptyText}</div>;
-  const keys = Object.keys(rows[0]).slice(0, 5);
+  const keys = columns || Object.keys(rows[0]).slice(0, 5);
   return <div className="table-wrap"><table><thead><tr>{keys.map((key) => <th key={key}>{key.replace(/([A-Z])/g, " $1").replace(/_/g, " ")}</th>)}</tr></thead><tbody>
     {rows.map((row, index) => <tr key={row.id || row.order_id || row.order_number || row.set_id || row.reference || index}>{keys.map((key) => <td key={key}><DisplayValue value={row[key]} /></td>)}</tr>)}
   </tbody></table></div>;
@@ -60,11 +60,15 @@ export default function Dashboard({ role }) {
   const [form, setForm] = useState({ schoolName: "", commissionPercent: "60", platformFeePercent: "5", linkedBankAccountId: "" });
   const [publisher, setPublisher] = useState({ publisherName: "", contactPhone: "", contactEmail: "", delhiveryPickupName: "", pickupAddress: "", platformFeePercent: "5", isInhouse: false, linkedBankAccountId: "" });
   const [classForm, setClassForm] = useState({ schoolId: "", className: "", academicYear: "", enrolledStudents: "" });
+  const [studentForm, setStudentForm] = useState({ classKey: "", studentName: "", parentPhone: "" });
+  const [schoolStudents, setSchoolStudents] = useState([]);
   const [catalog, setCatalog] = useState([]);
   const [settlements, setSettlements] = useState([]);
   const [catalogDrafts, setCatalogDrafts] = useState({});
   const [accountUsers, setAccountUsers] = useState([]);
+  const [userOptions, setUserOptions] = useState({ schools: [], publishers: [] });
   const [credentialDrafts, setCredentialDrafts] = useState({});
+  const [newUser, setNewUser] = useState({ phone: "", role: "SCHOOL_ADMIN", linkedEntityId: "", loginId: "", password: "" });
   const [catalogForm, setCatalogForm] = useState({ schoolId: "", className: "", setTitle: "", price: "", availableStock: "", academicYear: "" });
   const isVendor = role === "vendor";
   const isSchool = role === "school-admin";
@@ -76,8 +80,8 @@ export default function Dashboard({ role }) {
     try {
       const endpoints = [api(paths[role])];
       if (isVendor) endpoints.push(api("/vendor/book-sets"), api("/vendor/settlements"));
-      if (isSchool) endpoints.push(api("/school-admin/settlements"));
-      if (role === "admin") endpoints.push(api("/admin/users"));
+      if (isSchool) endpoints.push(api("/school-admin/settlements"), api("/school-admin/students"));
+      if (role === "admin") endpoints.push(api("/admin/users"), api("/admin/user-options"));
       const results = await Promise.allSettled(endpoints);
       if (results[0].status === "rejected") throw results[0].reason;
       setData(results[0].value);
@@ -88,10 +92,14 @@ export default function Dashboard({ role }) {
         if (failures.length) setExtraError(failures.map((result) => friendlyError(result.reason)).join(" "));
       } else if (isSchool) {
         if (results[1].status === "fulfilled") setSettlements(rowsFrom(results[1].value));
-        else setExtraError(friendlyError(results[1].reason));
+        if (results[2].status === "fulfilled") setSchoolStudents(rowsFrom(results[2].value));
+        const failures = results.slice(1).filter((result) => result.status === "rejected");
+        if (failures.length) setExtraError(failures.map((result) => friendlyError(result.reason)).join(" "));
       } else if (role === "admin") {
         if (results[1].status === "fulfilled") setAccountUsers(rowsFrom(results[1].value));
-        else setExtraError(friendlyError(results[1].reason));
+        if (results[2].status === "fulfilled") setUserOptions(results[2].value);
+        const failures = results.slice(1).filter((result) => result.status === "rejected");
+        if (failures.length) setExtraError(failures.map((result) => friendlyError(result.reason)).join(" "));
       }
     }
     catch (e) { setError(friendlyError(e)); }
@@ -104,6 +112,10 @@ export default function Dashboard({ role }) {
   const summary = data && (data.summary || data.analytics || data);
   const orders = isSchool ? (data?.classes || []) : Array.isArray(data) ? data : data?.orders || data?.recentOrders || [];
   const registeredSchools = Array.isArray(data?.schools) ? data.schools : [];
+  const registeredPublishers = Array.isArray(data?.publishers) ? data.publishers : [];
+  const parentAccounts = Array.isArray(data?.parents) ? data.parents : [];
+  const studentRoster = Array.isArray(data?.students) ? data.students : [];
+  const studentOrders = Array.isArray(data?.studentOrders) ? data.studentOrders : [];
   const schoolClasses = Array.isArray(data?.classes) ? data.classes : [];
   const settlementSummary = summary?.settlements;
   const settlementMetric = Array.isArray(settlementSummary)
@@ -119,7 +131,7 @@ export default function Dashboard({ role }) {
     ? [["Open orders", openVendorOrders, "Orders waiting to be fulfilled"], ["Ready for pickup", readyVendorOrders, "Marked ready by your team"], ["Completed", completedVendorOrders, "Orders delivered"]]
     : isSchool
       ? [["Orders this term", summary?.totals?.total_orders, "Across your school"], ["Gross sales", summary?.totals?.gross_sales != null ? `₹${Number(summary.totals.gross_sales).toLocaleString("en-IN")}` : undefined, "Total sales returned by analytics"], ["Settlements", settlementMetric, "Settlement summary from analytics"]]
-      : [["Schools", summary?.counts?.schools, "Registered on the platform"], ["Publishers", summary?.counts?.publishers, "Connected partners"], ["Orders", summary?.counts?.orders, "Platform-wide total"]];
+      : [["Schools", summary?.counts?.schools, "Registered on the platform"], ["Publishers", summary?.counts?.publishers, "Connected partners"], ["Parents", summary?.counts?.parents, "Registered parent accounts"], ["Students", summary?.counts?.students, "Added to school rosters"], ["Orders", summary?.counts?.orders, "Platform-wide total"]];
 
   async function markReady(id) {
     setBusy(String(id)); setMessage(""); setError("");
@@ -162,6 +174,32 @@ export default function Dashboard({ role }) {
     finally { setBusy(""); }
   }
 
+  async function submitStudent(event) {
+    event.preventDefault(); setMessage(""); setError("");
+    const selectedClass = schoolClasses.find((item) =>
+      JSON.stringify([item.class_name, item.academic_year]) === studentForm.classKey);
+    if (!selectedClass) {
+      setError("Select a class and academic year before adding the student.");
+      return;
+    }
+    setBusy("new-student");
+    try {
+      await api("/school-admin/students", {
+        method: "POST",
+        body: {
+          studentName: studentForm.studentName,
+          parentPhone: studentForm.parentPhone,
+          className: selectedClass.class_name,
+          academicYear: selectedClass.academic_year,
+        },
+      });
+      setStudentForm({ classKey: "", studentName: "", parentPhone: "" });
+      setMessage("Student added to the class roster.");
+      await load();
+    } catch (e) { setError(friendlyError(e)); }
+    finally { setBusy(""); }
+  }
+
   async function provisionCredentials(userId, event) {
     event.preventDefault(); setMessage(""); setError(""); setBusy(`credentials-${userId}`);
     const draft = credentialDrafts[userId] || {};
@@ -172,6 +210,23 @@ export default function Dashboard({ role }) {
       });
       setCredentialDrafts((current) => ({ ...current, [userId]: { ...current[userId], password: "" } }));
       setMessage("Login credentials saved for this user.");
+      await load();
+    } catch (e) { setError(friendlyError(e)); }
+    finally { setBusy(""); }
+  }
+
+  async function createUser(event) {
+    event.preventDefault(); setMessage(""); setError(""); setBusy("new-user");
+    try {
+      await api("/admin/users", {
+        method: "POST",
+        body: {
+          ...newUser,
+          linkedEntityId: newUser.linkedEntityId || null,
+        },
+      });
+      setNewUser({ phone: "", role: "SCHOOL_ADMIN", linkedEntityId: "", loginId: "", password: "" });
+      setMessage("User account created.");
       await load();
     } catch (e) { setError(friendlyError(e)); }
     finally { setBusy(""); }
@@ -258,6 +313,38 @@ export default function Dashboard({ role }) {
                   </tr>)}
                 </tbody></table></div> : <div className="empty-state">No schools are registered yet.</div>}
               </section>}
+              {role === "admin" && <section id="publishers" className="card">
+                <h2 className="panel-title">Registered Publishers</h2>
+                <DataTable
+                  rows={registeredPublishers}
+                  columns={["publisher_id", "publisher_name", "contact_email", "contact_phone", "platform_fee_percent", "is_inhouse"]}
+                  emptyText="No publishers are registered yet."
+                />
+              </section>}
+              {role === "admin" && <section id="parents" className="card">
+                <h2 className="panel-title">Parent Accounts</h2>
+                <DataTable
+                  rows={parentAccounts}
+                  columns={["user_id", "phone", "students", "orders", "created_at"]}
+                  emptyText="No parent accounts are registered yet."
+                />
+              </section>}
+              {role === "admin" && <section id="students" className="card">
+                <h2 className="panel-title">Student Roster</h2>
+                <DataTable
+                  rows={studentRoster}
+                  columns={["student_id", "student_name", "school_name", "class_name", "academic_year", "parent_phone", "orders", "paid_orders"]}
+                  emptyText="No students have been added by schools yet."
+                />
+              </section>}
+              {role === "admin" && <section id="student-orders" className="card">
+                <h2 className="panel-title">Student Orders</h2>
+                <DataTable
+                  rows={studentOrders}
+                  columns={["student_name", "parent_phone", "school_name", "publisher_name", "class_name", "order_number", "payment_status", "delivery_status"]}
+                  emptyText="No student orders are available yet."
+                />
+              </section>}
               <section className="card" id={isSchool ? "analytics" : "orders"}>
                 <h2 className="panel-title">{isVendor ? "Recent orders" : isSchool ? "Class purchase progress" : "Platform summary"}</h2>
                 {isSchool ? schoolClasses.length ? <div className="table-wrap"><table><thead><tr><th>Class</th><th>Year</th><th>Enrollment</th><th>Purchased</th><th>Pending</th><th>Progress</th></tr></thead><tbody>
@@ -314,6 +401,26 @@ export default function Dashboard({ role }) {
                 <section id="settlements" className="card"><h2 className="panel-title">Settlements</h2><p className="page-subtitle" style={{ margin: "-9px 0 15px" }}>Payout and settlement records returned for your vendor account.</p><DataTable rows={settlements} emptyText="No settlement records are currently available." /></section>
               </>}
               {isSchool && <section id="settlements" className="card"><h2 className="panel-title">School settlements</h2><p className="page-subtitle" style={{ margin: "-9px 0 15px" }}>Review the latest settlement records associated with your school.</p><DataTable rows={settlements} emptyText="No settlement records are currently available." /></section>}
+              {isSchool && <section id="students" className="card">
+                <h2 className="panel-title">Add a student to a class</h2>
+                <p className="page-subtitle" style={{ margin: "-9px 0 15px" }}>Parents sign in with this mobile number to see and select the student. Student names are only shown to the matching parent.</p>
+                {schoolClasses.length ? <form onSubmit={submitStudent}>
+                  <div className="feature-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))" }}>
+                    <div><label className="form-label" htmlFor="student-class-roster">Class and academic year</label><select id="student-class-roster" className="field" required value={studentForm.classKey} onChange={(e) => setStudentForm({ ...studentForm, classKey: e.target.value })}>
+                      <option value="">Select a class</option>
+                      {schoolClasses.map((item) => {
+                        const key = JSON.stringify([item.class_name, item.academic_year]);
+                        return <option key={key} value={key}>{item.class_name} · {item.academic_year}</option>;
+                      })}
+                    </select></div>
+                    <div><label className="form-label" htmlFor="student-roster-name">Student name</label><input id="student-roster-name" className="field" required maxLength={120} value={studentForm.studentName} onChange={(e) => setStudentForm({ ...studentForm, studentName: e.target.value })} /></div>
+                    <div><label className="form-label" htmlFor="student-parent-phone">Parent/guardian mobile</label><input id="student-parent-phone" className="field" type="tel" autoComplete="tel" required value={studentForm.parentPhone} onChange={(e) => setStudentForm({ ...studentForm, parentPhone: e.target.value })} placeholder="+91 9876543210" /></div>
+                  </div>
+                  <button className="button button-primary" style={{ marginTop: 16 }} disabled={busy === "new-student"}>{busy === "new-student" ? "Adding…" : "Add student"} <ArrowUpRight size={15} /></button>
+                </form> : <div className="empty-state">No classes are configured for this school yet. Ask the platform admin to configure a class first.</div>}
+                <h3 className="panel-title" style={{ marginTop: 25 }}>Class roster</h3>
+                <DataTable rows={schoolStudents} emptyText="No students have been added to this school yet." />
+              </section>}
               {role === "admin" && <section id="manage" className="feature-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))" }}>
                 <form className="card" onSubmit={(e) => submitManage("school", e)}>
                   <h2 className="panel-title"><Building2 size={17} style={{ verticalAlign: "middle", marginRight: 7 }} /> Add a school</h2>
@@ -345,7 +452,31 @@ export default function Dashboard({ role }) {
                 </form>
               </section>}
               {role === "admin" && <section id="users" className="card">
-                <h2 className="panel-title"><Users size={17} style={{ verticalAlign: "middle", marginRight: 7 }} /> User login credentials</h2>
+                <h2 className="panel-title"><Users size={17} style={{ verticalAlign: "middle", marginRight: 7 }} /> Create a user account</h2>
+                <p className="page-subtitle" style={{ margin: "-9px 0 15px" }}>Create a school, publisher, parent, or admin login. Passwords are never shown after saving.</p>
+                <form onSubmit={createUser}>
+                  <div className="feature-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))" }}>
+                    <div><label className="form-label" htmlFor="new-user-phone">Phone number</label><input id="new-user-phone" className="field" type="tel" autoComplete="tel" required value={newUser.phone} onChange={(e) => setNewUser({ ...newUser, phone: e.target.value })} placeholder="+91 9876543210" /></div>
+                    <div><label className="form-label" htmlFor="new-user-role">Role</label><select id="new-user-role" className="field" required value={newUser.role} onChange={(e) => setNewUser({ ...newUser, role: e.target.value, linkedEntityId: "" })}>
+                      <option value="SCHOOL_ADMIN">School admin</option><option value="VENDOR">Publisher</option><option value="PARENT">Parent</option><option value="SUPER_ADMIN">Super admin</option>
+                    </select></div>
+                    {(newUser.role === "SCHOOL_ADMIN" || newUser.role === "VENDOR") && <div>
+                      <label className="form-label" htmlFor="new-user-entity">{newUser.role === "SCHOOL_ADMIN" ? "School" : "Publisher"}</label>
+                      <select id="new-user-entity" className="field" required value={newUser.linkedEntityId} onChange={(e) => setNewUser({ ...newUser, linkedEntityId: e.target.value })}>
+                        <option value="">Select {newUser.role === "SCHOOL_ADMIN" ? "a school" : "a publisher"}</option>
+                        {(newUser.role === "SCHOOL_ADMIN" ? userOptions.schools : userOptions.publishers).map((entity) => {
+                          const id = newUser.role === "SCHOOL_ADMIN" ? entity.school_id : entity.publisher_id;
+                          const name = newUser.role === "SCHOOL_ADMIN" ? entity.school_name : entity.publisher_name;
+                          return <option key={id} value={id}>{name}</option>;
+                        })}
+                      </select>
+                    </div>}
+                    <div><label className="form-label" htmlFor="new-user-login-id">Login ID</label><input id="new-user-login-id" className="field" autoComplete="off" minLength={3} maxLength={50} pattern="[A-Za-z0-9._-]{3,50}" required value={newUser.loginId} onChange={(e) => setNewUser({ ...newUser, loginId: e.target.value })} /></div>
+                    <div><label className="form-label" htmlFor="new-user-password">Initial password</label><input id="new-user-password" className="field" type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} /></div>
+                  </div>
+                  <button className="button button-primary" style={{ marginTop: 17 }} disabled={busy === "new-user"}>{busy === "new-user" ? "Creating…" : "Create user"} <ArrowUpRight size={15} /></button>
+                </form>
+                <h2 className="panel-title" style={{ marginTop: 30 }}>Existing user credentials</h2>
                 <p className="page-subtitle" style={{ margin: "-9px 0 15px" }}>Set or reset login IDs and passwords for existing accounts. Passwords are never shown after saving.</p>
                 {accountUsers.length ? <div className="table-wrap"><table><thead><tr><th>User</th><th>Phone</th><th>Role</th><th>Login ID</th><th>New password</th><th>Action</th></tr></thead><tbody>
                   {accountUsers.map((user) => {

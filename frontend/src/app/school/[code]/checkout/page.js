@@ -36,8 +36,18 @@ export default function CheckoutPage() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [parent, setParent] = useState(null);
+  const [studentId, setStudentId] = useState("");
 
   useEffect(() => {
+    const studentKey = `school-checkout:${code}:${setId}`;
+    let studentSelection = null;
+    try { studentSelection = JSON.parse(window.sessionStorage.getItem(studentKey) || "null"); } catch { studentSelection = null; }
+    if (!studentSelection?.studentId) {
+      window.location.replace(`/school/${encodeURIComponent(code)}`);
+      return;
+    }
+    setStudentId(String(studentSelection.studentId));
+    setForm((current) => ({ ...current, studentName: studentSelection.studentName || "" }));
     const token = window.localStorage.getItem("techie_token");
     if (!token) {
       const next = `/school/${encodeURIComponent(code)}/checkout?setId=${encodeURIComponent(setId)}`;
@@ -58,7 +68,10 @@ export default function CheckoutPage() {
         const data = await api(`/schools/${encodeURIComponent(code)}/book-sets`);
         const list = Array.isArray(data) ? data : data?.bookSets || [];
         const found = list.find((item) => String(item.set_id) === String(setId));
-        if (active) setSet(found || null);
+        if (active) {
+          setSet(found || null);
+          if (!found) setError("The selected book set is not available for this school.");
+        }
       } catch (e) { if (active) setError(friendlyError(e)); }
     }
     if (code && setId) loadSet();
@@ -70,8 +83,9 @@ export default function CheckoutPage() {
     try {
       const result = await api("/orders", {
         method: "POST",
-        body: { setId, studentName: form.studentName, deliveryAddress: form.deliveryAddress, city: form.city, state: form.state, pincode: form.pincode, paymentMode },
+        body: { setId, studentId: Number(studentId), deliveryAddress: form.deliveryAddress, city: form.city, state: form.state, pincode: form.pincode, paymentMode },
       });
+      window.sessionStorage.removeItem(`school-checkout:${code}:${setId}`);
       const order = result?.order;
       const orderNumber = order?.order_number;
       if (orderNumber) setOrderNo(orderNumber);
@@ -119,7 +133,7 @@ export default function CheckoutPage() {
   }
 
   if (!authChecked) return <main className="page-bg"><div className="shell empty-state">Checking your sign-in…</div></main>;
-  if (!authenticated) return <main className="page-bg"><div className="shell narrow card"><Notice>You need a parent account to place this order.</Notice><Link className="button button-primary" href="/login">Sign in as a parent</Link></div></main>;
+  if (!authenticated) return <main className="page-bg"><div className="shell narrow card"><Notice>You need a parent account to place this order.</Notice><Link className="button button-primary" href={`/login?next=${encodeURIComponent(`/school/${code}/checkout?setId=${setId}`)}`}>Sign in as a parent</Link></div></main>;
 
   return <main className="page-bg"><div className="shell" style={{ maxWidth: 850 }}>
     <Link href={`/school/${encodeURIComponent(code)}`} className="inline-link" style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 13 }}><ArrowLeft size={15} /> Back to book sets</Link>
@@ -129,7 +143,7 @@ export default function CheckoutPage() {
     <div className="checkout-grid">
       <form className="card" onSubmit={placeOrder}>
         <h2 className="panel-title">Student & delivery details</h2>
-        <div className="field-group"><label className="form-label" htmlFor="student-name">Student name</label><input className="field" id="student-name" required value={form.studentName} onChange={(e) => setForm({ ...form, studentName: e.target.value })} /></div>
+        <div className="field-group"><label className="form-label" htmlFor="student-name">Selected student</label><input className="field" id="student-name" required value={form.studentName} readOnly /></div>
         <div className="field-group"><label className="form-label" htmlFor="address">Delivery address</label><input className="field" id="address" required value={form.deliveryAddress} onChange={(e) => setForm({ ...form, deliveryAddress: e.target.value })} /></div>
         <div className="feature-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))" }}>
           <div className="field-group"><label className="form-label" htmlFor="city">City</label><input className="field" id="city" required value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} /></div>
@@ -142,7 +156,7 @@ export default function CheckoutPage() {
           <label className={`radio-option ${paymentMode === "COD" ? "selected" : ""}`}><input type="radio" name="payment" value="COD" checked={paymentMode === "COD"} onChange={() => setPaymentMode("COD")} /> <strong>Cash on delivery</strong><div className="field-hint">Pay at delivery where supported.</div></label>
         </div>
         <Notice type="info">Online payment status is confirmed by the backend webhook, not by the browser checkout callback.</Notice>
-        <button className="button button-primary" style={{ width: "100%" }} disabled={busy || !setId}>{busy ? "Submitting…" : "Place order"} <CheckCircle2 size={16} /></button>
+        <button className="button button-primary" style={{ width: "100%" }} disabled={busy || !setId || !set || !studentId}>{busy ? "Submitting…" : "Place order"} <CheckCircle2 size={16} /></button>
       </form>
       <aside className="card"><span className="eyebrow">Order summary</span><h2 style={{ margin: "10px 0", fontSize: 18 }}>{set?.set_title || "Selected book set"}</h2><p className="page-subtitle" style={{ margin: "0 0 16px" }}>{set?.class_name || ""} {set?.academic_year ? `· ${set.academic_year}` : ""}</p><div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid var(--line)", paddingTop: 15, fontSize: 14 }}><span>Total</span><strong>{set?.price != null ? `₹${Number(set.price).toLocaleString("en-IN")}` : "Confirmed by service"}</strong></div></aside>
     </div>

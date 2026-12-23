@@ -10,16 +10,16 @@ function requiredText(value, maxLength) {
 
 async function createOrder(req, res) {
   const setId = Number(req.body.setId);
-  const studentName = requiredText(req.body.studentName, 120);
+  const studentId = Number(req.body.studentId);
   const address = requiredText(req.body.deliveryAddress, 500);
   const city = requiredText(req.body.city, 120);
   const state = requiredText(req.body.state, 120);
   const pincode = requiredText(req.body.pincode, 12);
   const paymentMode = req.body.paymentMode;
-  if (!Number.isSafeInteger(setId) || setId < 1 || !studentName || !address || !city
+  if (!Number.isSafeInteger(setId) || setId < 1 || !Number.isSafeInteger(studentId) || studentId < 1 || !address || !city
       || !state || !pincode || !/^[A-Za-z0-9 -]{4,12}$/.test(pincode)
       || !['ONLINE', 'COD'].includes(paymentMode)) {
-    return res.status(400).json({ error: 'Please provide valid student, delivery, book-set, and payment details.' });
+    return res.status(400).json({ error: 'Please select a registered student and provide valid delivery, book-set, and payment details.' });
   }
   if (paymentMode === 'ONLINE' && !paymentService.isConfigured()) {
     return res.status(503).json({ error: 'Online payments are not configured. Choose COD or contact the school.' });
@@ -35,6 +35,7 @@ async function createOrder(req, res) {
     const setResult = await client.query(
       `SELECT b.set_id, b.school_id, b.publisher_id, b.set_title, b.price,
               b.available_stock, b.class_name, s.commission_percent,
+              st.student_id, st.student_name, st.parent_phone,
               s.platform_fee_percent AS school_platform_fee_percent,
               s.linked_bank_account_id AS school_bank_account_id,
               p.platform_fee_percent AS publisher_platform_fee_percent,
@@ -42,13 +43,19 @@ async function createOrder(req, res) {
          FROM book_sets b
          JOIN schools s ON s.school_id = b.school_id AND s.status = 'ACTIVE'
          JOIN publishers p ON p.publisher_id = b.publisher_id
+         JOIN students st
+           ON st.student_id = $2
+          AND st.school_id = b.school_id
+          AND st.parent_phone = $3
+          AND st.class_name = b.class_name
+          AND st.academic_year = b.academic_year
         WHERE b.set_id = $1
         FOR UPDATE OF b`,
-      [setId],
+      [setId, studentId, req.user.phone],
     );
     if (!setResult.rows.length) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Book set was not found or its school is inactive.' });
+      return res.status(404).json({ error: 'Book set or student was not found for this school and parent.' });
     }
     const set = setResult.rows[0];
     if (set.available_stock < 1) {
@@ -60,14 +67,15 @@ async function createOrder(req, res) {
     const status = paymentMode === 'COD' ? 'COD_PENDING' : 'PENDING';
     const inserted = await client.query(
       `INSERT INTO orders (
-         order_number, school_id, set_id, publisher_id, student_name, parent_phone,
+         order_number, school_id, set_id, student_id, publisher_id, student_name, parent_phone,
          delivery_address, city, state, pincode, total_amount, payment_mode, payment_status
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING order_id, order_number, total_amount, payment_mode, payment_status, delivery_status`,
       [
-        orderNumber, set.school_id, set.set_id, set.publisher_id, studentName,
-        req.user.phone, address, city, state, pincode, set.price, paymentMode, status,
+        orderNumber, set.school_id, set.set_id, set.student_id, set.publisher_id,
+        set.student_name, set.parent_phone, address, city, state, pincode, set.price,
+        paymentMode, status,
       ],
     );
     await client.query(

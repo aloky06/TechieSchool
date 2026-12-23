@@ -31,4 +31,23 @@ async function getBookSets(req, res) {
   return res.json({ bookSets: result.rows });
 }
 
-module.exports = { getBookSets, getSchool };
+async function getParentStudents(req, res) {
+  const className = typeof req.query.class === 'string' ? req.query.class.trim() : '';
+  const academicYear = typeof req.query.academicYear === 'string' ? req.query.academicYear.trim() : '';
+  if (!className || className.length > 80 || !academicYear || academicYear.length > 30) {
+    return res.status(400).json({ error: 'A valid class and academic year are required.' });
+  }
+  const result = await pool.query(
+    `SELECT st.student_id, st.student_name, st.class_name, st.academic_year
+       FROM students st
+       JOIN schools s ON s.school_id = st.school_id
+      WHERE s.school_code = $1 AND s.status = 'ACTIVE'
+        AND st.parent_phone = $2
+        AND st.class_name = $3 AND st.academic_year = $4
+      ORDER BY st.student_name`,
+    [req.params.code, req.user.phone, className, academicYear],
+  );
+  return res.json({ students: result.rows });
+}
+
+module.exports = { getBookSets, getParentStudents, getSchool };
